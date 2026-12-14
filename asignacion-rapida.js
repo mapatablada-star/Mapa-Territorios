@@ -23,6 +23,32 @@ const state = record => {
 const editable = () => typeof currentUser !== "undefined" && !!currentUser &&
   typeof currentRole !== "undefined" && (currentRole==="admin" || currentRole==="usuario");
 const n = value => String(value===null || value===undefined ? "" : value);
+const ABC = "ABCDEFGHIJKLMNÑOPQRSTUVWXYZ";
+function expandManzanas(value){
+ const raw=String(value||"").toUpperCase().replace(/\s+/g,"");
+ if(!raw)return null;
+ const result=[];
+ for(const token of raw.split(",")){
+  const range=token.split("-");
+  let labels=[];
+  if(range.length===1 && /^[A-ZÑ]+[0-9]*$/.test(range[0])) labels=[range[0]];
+  else if(range.length===2 && /^[A-ZÑ]$/.test(range[0]) && /^[A-ZÑ]$/.test(range[1])){
+   const start=ABC.indexOf(range[0]),end=ABC.indexOf(range[1]);
+   if(start<0||end<start)return null;
+   labels=[...ABC.slice(start,end+1)];
+  }else if(range.length===2){
+   const a=range[0].match(/^([A-ZÑ]+)([0-9]+)$/),b=range[1].match(/^([A-ZÑ]+)([0-9]+)$/);
+   if(!a||!b||a[1]!==b[1])return null;
+   const start=Number(a[2]),end=Number(b[2]);
+   if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<start||end-start>26)return null;
+   labels=Array.from({length:end-start+1},(_,i)=>a[1]+(start+i));
+  }else return null;
+  for(const label of labels){if(result.includes(label))return null;result.push(label);}
+  if(result.length>27)return null;
+ }
+ return result;
+}
+const manzanaLabels = t => [...ABC].slice(0,Math.max(1,Math.min(27,Number(t?.manzanas)||1)));
 const hasLock = id => typeof otherEditorFor === "function" && !!otherEditorFor(id);
 const freshRows = async () => {
   const [a,b] = await Promise.all([
@@ -66,6 +92,13 @@ style.textContent = [
 ".qaSplitGrid{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}",
 ".qaSplitGrid label{display:flex!important;align-items:center;gap:5px;padding:6px 9px!important;background:#fff;border:1px solid #cbd9e6;border-radius:8px;cursor:pointer}",
 ".qaSplitActions{display:flex;gap:7px;flex-wrap:wrap}",
+".qaUnifyTools{margin:9px 0 4px;padding:10px;background:#f4f9ff;border:1px solid #bed5ed;border-radius:10px}",
+".qaUnifyGrid{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}",
+".qaUnifyGrid label{display:flex!important;align-items:center;gap:5px;padding:6px 9px!important;background:#fff;border:1px solid #cbd9e6;border-radius:8px;cursor:pointer}",
+".qaUnifyGrid label:has(input:checked){background:#e2efff;border-color:#3980c9;color:#164b7b}",
+".qaUnifyGrid label:has(input:disabled){opacity:.4;cursor:not-allowed}",
+".qaUnifyButton{background:#1d5f91;color:#fff;border:0}",
+".qaUnifyButton:disabled{opacity:.4;cursor:not-allowed}",
 ".qaChoice{display:flex!important;align-items:center;gap:9px;padding:7px 10px!important;margin:5px 0!important;background:#f5f9fe;border:1px solid #dce8f5;border-radius:9px;cursor:pointer}",
 ".qaChoice:has(input:checked){background:#e7f2ff;border-color:#86b3e7}",
 ".qaChoice b{font-size:13px;color:#173c5b}",
@@ -121,7 +154,8 @@ win.innerHTML=
 '<div id="qaPreview" hidden><b>Vista previa — todavía no se guardó nada</b><div id="qaPreviewRows"></div><p class="qaNote">Se comprobarán nuevamente los datos y permisos antes de guardar. Cada territorio se guarda por separado.</p><button type="button" id="qaSave" disabled>Confirmar y guardar</button></div></section></div>';
 document.body.appendChild(mask);
 
-let territories=[],parts=[],selected=new Set(),splitDrafts=new Map(),splitSelections=new Map(),formTouched=new Set(),planned=null,busy=false;
+let territories=[],parts=[],selected=new Set(),splitDrafts=new Map(),splitSelections=new Map(),
+    unifyDrafts=new Map(),unifyPlans=new Map(),formTouched=new Set(),planned=null,busy=false;
 const message=(value,bad=false)=>{const node=$("qaMessage");node.textContent=value||"";node.style.color=bad?"#b91c1c":"#17623f";};
 const invalidate=()=>{planned=null;$("qaPreview").hidden=true;$("qaSave").disabled=true;message("");};
 const keyFor=(row,isPart)=> (isPart?"p:":"t:")+String(row.id);
@@ -193,6 +227,57 @@ function renderList(){
   card.appendChild(title);
   if(ps.length){
     for(const p of ps)card.appendChild(choice(p,true,"Parte "+p.orden+" · manzanas "+p.manzanas));
+    const tid=String(t.id),chosen=unifyDrafts.get(tid)||new Set(),owners=new Map();
+    let invalidDivision=false;
+    for(const p of ps){
+      const labels=expandManzanas(p.manzanas);
+      if(!labels){invalidDivision=true;continue;}
+      for(const letter of labels){
+        if(!owners.has(letter))owners.set(letter,[]);
+        owners.get(letter).push(p);
+      }
+    }
+    const tools=make("div","qaUnifyTools");
+    tools.appendChild(make("div","qaNote","Para unificar, marcá las manzanas que querés reunir en una sola parte. El estado resultante será el de la operación elegida a la derecha."));
+    const grid=make("div","qaUnifyGrid");
+    for(const letter of manzanaLabels(t)){
+      const hits=owners.get(letter)||[];
+      const label=make("label");
+      const check=make("input");check.type="checkbox";check.checked=chosen.has(letter);
+      check.disabled=!editable()||hits.length!==1;
+      check.onchange=()=>{
+        const next=new Set(unifyDrafts.get(tid)||[]);
+        if(check.checked)next.add(letter);else next.delete(letter);
+        if(next.size)unifyDrafts.set(tid,next);else unifyDrafts.delete(tid);
+        unifyPlans.delete(tid);invalidate();renderList();
+      };
+      label.append(check,make("b","",letter));grid.appendChild(label);
+    }
+    tools.appendChild(grid);
+    if(invalidDivision || manzanaLabels(t).some(letter=>(owners.get(letter)||[]).length!==1)){
+      tools.appendChild(make("p","qaNote","Hay manzanas faltantes, repetidas o con un formato que no se pudo leer. Actualizá o corregí la división antes de unificar."));
+    }
+    const unifyButton=make("button","qaUnifyButton",unifyPlans.has(tid)?"Actualizar unificación":"Dejar en estado único");
+    unifyButton.type="button";
+    unifyButton.disabled=!editable()||!chosen.size||invalidDivision||
+      manzanaLabels(t).some(letter=>(owners.get(letter)||[]).length!==1);
+    unifyButton.onclick=()=>{
+      const conflict=[...selected].some(key=>{
+        const [type,id]=key.split(":");
+        if(type==="p"){
+          const part=parts.find(p=>String(p.id)===id);
+          return part && String(part.territorio_id)===tid;
+        }
+        return id===tid;
+      });
+      if(conflict){message("Quitá primero la selección normal de este territorio para preparar su unificación.",true);return;}
+      unifyPlans.set(tid,[...chosen].sort((a,b)=>ABC.indexOf(a)-ABC.indexOf(b)));
+      invalidate();renderList();
+      message("Territorio "+t.numero+": manzanas "+[...chosen].join(", ")+" preparadas para dejar en estado único. Revisá los cambios antes de guardar.");
+    };
+    tools.appendChild(unifyButton);
+    if(unifyPlans.has(tid))tools.appendChild(make("p","qaNote","Preparado para unificar: "+unifyPlans.get(tid).join(", ")+". Se aplicará la operación elegida."));
+    card.appendChild(tools);
   }else{
     const draft=splitDrafts.get(String(t.id));
     if(!draft){
@@ -242,14 +327,17 @@ function renderList(){
   list.appendChild(card);
  }
  if(!list.children.length)list.appendChild(make("p","qaNote","No se encontraron territorios."));
- $("qaSelected").textContent=selected.size+" seleccionado(s). Las divisiones existentes se muestran por manzanas y estado.";
+ const readyUnify=unifyPlans.size;
+ $("qaSelected").textContent=selected.size+" seleccionado(s). "+
+   (readyUnify?readyUnify+" territorio(s) preparado(s) para dejar en estado único.":"Las divisiones existentes se muestran por manzanas y estado.");
 }
 async function refresh(){
  if(!editable()){message("Necesitás iniciar sesión como administrador o usuario para usar el panel.",true);return;}
  message("Cargando datos actualizados...");
  const r=await freshRows();
  territories=r.territories;parts=r.parts;
- selected.clear();splitDrafts.clear();splitSelections.clear();formTouched.clear();invalidate();syncFieldsFromSelection();renderList();
+ selected.clear();splitDrafts.clear();splitSelections.clear();unifyDrafts.clear();unifyPlans.clear();
+ formTouched.clear();invalidate();syncFieldsFromSelection();renderList();
  message("Lista actualizada. No se modificó ningún territorio.");
 }
 function resolveNew(old,act,form){
@@ -271,27 +359,51 @@ function resolveNew(old,act,form){
     throw Error("Para completar, indicá asignado a, fecha de asignación, fecha de visita y realizado por (podés conservar los existentes).");
  }else if(act==="available"){
   next.estado="available";
-  // Los campos se precargan con los valores existentes; si el usuario los borra, se guarda el borrado.
-  next.asignado_a=form.name||"";
-  next.persona=form.person||"";
-  next.fecha_asignacion=form.assignedDate||null;
-  next.fecha_ultima_visita=form.visitDate||null;
+  next.asignado_a="";
+  next.persona="";
+  next.fecha_asignacion=null;
+  next.fecha_ultima_visita=null;
+  next.observaciones="";
+  next.franja_visita=null;
+  next.tipo_dia=null;
  }
- // Los valores escritos se aplican a todos los seleccionados; si se vacían expresamente,
- // también se permite limpiar ese dato. Si no se tocaron, se conserva el valor individual.
- next.franja_visita=formTouched.has("qaFranja")
-   ? (form.franja||null) : (form.franja||n(old.franja_visita)||null);
- next.tipo_dia=formTouched.has("qaTipoDia")
-   ? (form.tipoDia||null) : (form.tipoDia||n(old.tipo_dia)||null);
+ // Los valores escritos se aplican a todos los seleccionados; al dejar disponible
+ // todos los datos complementarios se limpian automáticamente.
+ if(act!=="available"){
+  next.franja_visita=formTouched.has("qaFranja")
+    ? (form.franja||null) : (form.franja||n(old.franja_visita)||null);
+  next.tipo_dia=formTouched.has("qaTipoDia")
+    ? (form.tipoDia||null) : (form.tipoDia||n(old.tipo_dia)||null);
+ }
  if(next.fecha_ultima_visita && next.fecha_asignacion && next.fecha_ultima_visita<next.fecha_asignacion)
    throw Error("La fecha de visita no puede ser anterior a la fecha de asignación.");
  return next;
 }
-const valuesEqual=(a,b)=>["estado","fecha_asignacion","fecha_ultima_visita","asignado_a","persona","franja_visita","tipo_dia"].every(k=>n(a[k])===n(b[k]));
+function mergeSelectedRows(rows){
+ const common=field=>{
+  const values=[...new Set(rows.map(row=>n(row[field])))];
+  return values.length===1?values[0]:"";
+ };
+ const states=[...new Set(rows.map(row=>state(row)))];
+ const notes=rows.filter(row=>n(row.observaciones).trim())
+  .map(row=>(row.manzanas?row.manzanas+": ":"")+String(row.observaciones).trim());
+ return {
+  estado:states.length===1?(rows[0].estado||"available"):"available",
+  __mixed:states.length>1,
+  fecha_asignacion:common("fecha_asignacion")||null,
+  fecha_ultima_visita:common("fecha_ultima_visita")||null,
+  asignado_a:common("asignado_a"),
+  persona:common("persona"),
+  franja_visita:common("franja_visita")||null,
+  tipo_dia:common("tipo_dia")||null,
+  observaciones:[...new Set(notes)].join(" | ").slice(0,3000)
+ };
+}
+const valuesEqual=(a,b)=>["estado","fecha_asignacion","fecha_ultima_visita","asignado_a","persona","observaciones","franja_visita","tipo_dia"].every(k=>n(a[k])===n(b[k]));
 async function review(){
  invalidate();
  if(!editable())throw Error("No tenés permiso para modificar territorios.");
- if(!selected.size)throw Error("Elegí por lo menos un territorio o una parte.");
+ if(!selected.size&&!unifyPlans.size)throw Error("Elegí por lo menos un territorio, una parte o prepará manzanas para dejar en estado único.");
  const form={name:$("qaName").value.trim(),person:$("qaPerson").value.trim(),
   assignedDate:$("qaAssignedDate").value,visitDate:$("qaVisitDate").value,
   franja:$("qaFranja").value,tipoDia:$("qaTipoDia").value};
@@ -333,6 +445,39 @@ async function review(){
    const updated=resolveNew(old,act,form);
    if(!valuesEqual(updated,old))group.changes.set(key,{key,old,next:updated});
  }
+ for(const [tid,letters] of unifyPlans){
+   const territory=all.get(String(tid));
+   if(!territory)throw Error("El territorio seleccionado para unificar ya no existe. Actualizá la lista.");
+   if(groups.some(g=>String(g.t.id)===String(tid)))
+     throw Error("No combines una operación normal y una unificación en el mismo territorio. Quitá una de las dos selecciones.");
+   const availableParts=(byTerr.get(String(tid))||[]).slice().sort((a,b)=>a.orden-b.orden);
+   if(!availableParts.length)throw Error("El territorio "+territory.numero+" ya no está dividido. Actualizá la lista.");
+   if(hasLock(territory.id))throw Error("Otro usuario está editando el territorio "+territory.numero+".");
+   const owners=new Map();
+   for(const part of availableParts){
+     const labels=expandManzanas(part.manzanas);
+     if(!labels)throw Error("No se pudieron leer las manzanas del territorio "+territory.numero+".");
+     for(const letter of labels){
+       if(!owners.has(letter))owners.set(letter,[]);
+       owners.get(letter).push(part);
+     }
+   }
+   const expected=manzanaLabels(territory);
+   if(expected.some(letter=>(owners.get(letter)||[]).length!==1))
+     throw Error("La división del territorio "+territory.numero+" tiene manzanas faltantes o repetidas. Actualizá el panel antes de unificar.");
+   const sourceMap=new Map();
+   for(const letter of letters){
+     const hits=owners.get(letter)||[];
+     if(hits.length!==1)throw Error("La manzana "+letter+" del territorio "+territory.numero+" no pertenece a una única parte.");
+     sourceMap.set(String(hits[0].id),hits[0]);
+   }
+   if(sourceMap.size<2)
+     throw Error("Las manzanas elegidas ya pertenecen a una misma parte. Seleccioná manzanas de dos o más partes para unificarlas.");
+   const old=mergeSelectedRows([...sourceMap.values()]);
+   const next=resolveNew(old,act,form);
+   const key="u:"+tid;
+   groups.push({t:territory,originalParts:availableParts,changes:new Map([[key,{key,old,next}]]),unifyManzanas:letters.slice()});
+ }
  const active=groups.filter(g=>g.changes.size>0);
  if(!active.length)throw Error("No hay cambios nuevos para guardar.");
  planned=active;
@@ -341,9 +486,12 @@ async function review(){
  for(const g of active){
    for(const ch of g.changes.values()){
      count++;
-     const target=ch.key.startsWith("p:")?"parte "+ch.old.orden+" ("+ch.old.manzanas+")":ch.key.startsWith("n:")?"manzanas "+(g.splitManzanas||[]).join(", "):"territorio completo";
+     const target=ch.key.startsWith("u:")?"manzanas "+(g.unifyManzanas||[]).join(", ")+" unificadas":
+       ch.key.startsWith("p:")?"parte "+ch.old.orden+" ("+ch.old.manzanas+")":
+       ch.key.startsWith("n:")?"manzanas "+(g.splitManzanas||[]).join(", "):"territorio completo";
+     const before=ch.old.__mixed?"Estados distintos":(statusLabels[state(ch.old)]||ch.old.estado);
      const info="Territorio "+g.t.numero+" · "+target+
-      " | "+(statusLabels[state(ch.old)]||ch.old.estado)+" → "+statusLabels[ch.next.estado]+
+      " | "+before+" → "+statusLabels[ch.next.estado]+
       " | Asignado a: "+(ch.next.asignado_a||"—")+
       " | Fecha de asignación: "+formatDate(ch.next.fecha_asignacion)+
       " | Visita: "+formatDate(ch.next.fecha_ultima_visita)+
@@ -372,6 +520,58 @@ async function assertUnchanged(group){
 }
 async function writeGroup(group,session){
  await assertUnchanged(group);
+ if(group.unifyManzanas){
+   const changed=[...group.changes.values()][0].next;
+   const chosen=new Set(group.unifyManzanas);
+   const expected=manzanaLabels(group.t);
+   const complete=expected.length===chosen.size&&expected.every(letter=>chosen.has(letter));
+   if(complete){
+     const response=await fetch("https://pmogqedfxspyudezyvwd.supabase.co/functions/v1/smooth-endpoint",{
+       method:"POST",
+       headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token},
+       body:JSON.stringify({
+         accion:"actualizar_territorio",id:group.t.id,numero:group.t.numero,manzanas:group.t.manzanas,
+         estado:changed.estado,fecha_asignacion:changed.fecha_asignacion||null,
+         fecha_ultima_visita:changed.fecha_ultima_visita||null,asignado_a:changed.asignado_a||"",
+         persona:changed.persona||"",observaciones:changed.observaciones||"",
+         franja_visita:changed.franja_visita||null,tipo_dia:changed.tipo_dia||null
+       })
+     });
+     const body=await response.json().catch(()=>({}));
+     if(!response.ok||!body.ok)throw Error(body.mensaje||body.error||"No se pudo actualizar el territorio "+group.t.numero+".");
+     const {error}=await db.rpc("guardar_territorio_partes",{
+       p_territorio_id:Number(group.t.id),p_expected:partsSnapshot(group.originalParts),p_partes:[]
+     });
+     if(error)throw error;
+   }else{
+     const nextParts=[];
+     for(const part of group.originalParts){
+       const labels=expandManzanas(part.manzanas);
+       if(!labels)throw Error("No se pudieron leer las manzanas de la parte "+part.manzanas+".");
+       const remaining=labels.filter(letter=>!chosen.has(letter));
+       if(remaining.length){
+         nextParts.push({
+           id:part.id,manzanas:remaining.join(","),estado:part.estado,
+           fecha_asignacion:part.fecha_asignacion||null,fecha_ultima_visita:part.fecha_ultima_visita||null,
+           asignado_a:part.asignado_a||"",persona:part.persona||"",observaciones:part.observaciones||"",
+           franja_visita:part.franja_visita||null,tipo_dia:part.tipo_dia||null
+         });
+       }
+     }
+     nextParts.push({
+       id:null,manzanas:expected.filter(letter=>chosen.has(letter)).join(","),
+       estado:changed.estado,fecha_asignacion:changed.fecha_asignacion||null,
+       fecha_ultima_visita:changed.fecha_ultima_visita||null,asignado_a:changed.asignado_a||"",
+       persona:changed.persona||"",observaciones:changed.observaciones||"",
+       franja_visita:changed.franja_visita||null,tipo_dia:changed.tipo_dia||null
+     });
+     const {error}=await db.rpc("guardar_territorio_partes",{
+       p_territorio_id:Number(group.t.id),p_expected:partsSnapshot(group.originalParts),p_partes:nextParts
+     });
+     if(error)throw error;
+   }
+   return;
+ }
  if(group.originalParts.length || group.newSplit){
    const updated=group.newSplit ? (()=>{
      const alphabet="ABCDEFGHIJKLMNÑOPQRSTUVWXYZ";
@@ -432,7 +632,7 @@ async function save(){
  }catch(err){failed=err;}
  try{await loadTerritories();}catch(err){console.warn("No se pudo actualizar la lista:",err);}
  planned=null;$("qaPreview").hidden=true;
- try{const r=await freshRows();territories=r.territories;parts=r.parts;selected.clear();splitDrafts.clear();splitSelections.clear();formTouched.clear();syncFieldsFromSelection();renderList();}
+ try{const r=await freshRows();territories=r.territories;parts=r.parts;selected.clear();splitDrafts.clear();splitSelections.clear();unifyDrafts.clear();unifyPlans.clear();formTouched.clear();syncFieldsFromSelection();renderList();}
  catch(err){console.warn("No se pudo actualizar el panel",err);}
  if(failed)message("Se guardaron "+completed+" de "+totalGroups+" territorios seleccionados. Se detuvo la operación: "+(failed.message||failed)+". Revisá los cambios antes de intentar nuevamente.",true);
  else message("Se guardaron "+completed+" territorio(s) correctamente. El mapa y los historiales se actualizaron.");
@@ -449,7 +649,7 @@ $("qaAction").addEventListener("change",()=>{
   ?"Al asignar podés registrar el momento de visita y el tipo de día. La fecha de visita y «Realizado por» anteriores se limpian; las observaciones se conservan."
   :op==="done"
   ?"Al completar, ingresá la fecha real de visita y quién lo realizó. Podés confirmar o corregir el momento y el tipo de día."
-  :"Disponible conserva los datos registrados, incluido el momento y el tipo de día. Si borrás un nombre o una fecha con ×, también se limpia al guardar.";
+  :"Al dejar disponible se borran automáticamente el responsable, las fechas, quién lo realizó, el momento, el tipo de día y las observaciones. El territorio queda limpio para una nueva asignación.";
 });
 $("qaSearch").addEventListener("input",renderList);
 $("qaCopyName").onclick=()=>{$("qaPerson").value=$("qaName").value;formTouched.add("qaPerson");invalidate();};
